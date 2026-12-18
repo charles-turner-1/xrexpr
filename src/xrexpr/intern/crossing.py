@@ -29,9 +29,10 @@ import copy
 import dataclasses
 from collections.abc import Hashable, Mapping
 from functools import cache
-from typing import Any, get_args, get_type_hints
+from typing import Any, TypeAlias, get_args, get_type_hints
 
 from frozendict import frozendict
+from typing_extensions import assert_never
 
 from xrexpr import chunks, indexers
 from xrexpr._xrexprs.ir import AllDims
@@ -138,6 +139,17 @@ _CLASSES: dict[str, type] = {
 }
 
 
+#: Every shape Rust hands back, at any depth: a ``(class name, {field: value})`` view, a
+#: container, a handle or sentinel, or a plain value. mypy checks :func:`from_rust` against
+#: this declaration but can't check the declaration against Rust. The round-trip tests do
+#: that, since a shape missing here raises.
+RustView: TypeAlias = (
+    "PayloadRef | InternedVal | AllDims | tuple[str, dict[str, RustView]]"
+    " | dict[InternedVal, RustView] | list[RustView] | set[RustView]"
+    " | frozenset[RustView] | int | str | slice | None"
+)
+
+
 def to_rust(value: Any, table: PayloadTable) -> Any:
     """Return ``value`` with every payload inside it swapped for a :class:`PayloadRef`.
 
@@ -187,12 +199,12 @@ def to_rust(value: Any, table: PayloadTable) -> Any:
     return value
 
 
-def from_rust(view: Any, table: PayloadTable) -> Any:
+def from_rust(view: RustView, table: PayloadTable) -> Any:
     """Rebuild a value from what Rust hands back, swapping refs for their payloads.
 
     Parameters
     ----------
-    view : Any
+    view : RustView
         A record or value as Rust converts it to Python: ``(class name, {field: value})``
         for a record or value type, a list for a sequence, a dict for a mapping, a set for
         a set, a :class:`PayloadRef` for a payload.
@@ -209,37 +221,66 @@ def from_rust(view: Any, table: PayloadTable) -> Any:
     ------
     ValueError
         If a view names an unknown class, or its fields don't match that class's
-        constructor fields. Rust may include derived fields (``init=False``), which are
-        ignored and recomputed by the constructor.
+        constructor fields.
+    AssertionError
+        If a view has a shape :data:`RustView` doesn't list.
     """
-    if isinstance(view, PayloadRef):
-        return table[view]
-    if isinstance(view, InternedVal | AllDims):
-        return view
-    if isinstance(view, tuple):
-        name, fields = view
-        cls = _CLASSES.get(name)
-        if cls is None:
-            raise ValueError(f"Rust returned an unknown class {name!r}")
-        init = {f.name for f in dataclasses.fields(cls) if f.init}
-        derived = {f.name for f in dataclasses.fields(cls) if not f.init}
-        if not init <= fields.keys() <= init | derived:
-            raise ValueError(
-                f"Rust's {name} has fields {sorted(fields)}, expected {sorted(init)}"
+    match view:
+        case PayloadRef():
+            return table[view]
+        case tuple():
+            name, fields = view
+            return _rebuild(name, fields, table)
+        case dict():
+            return frozendict(
+                {
+                    _hashable(from_rust(k, table)): from_rust(v, table)
+                    for k, v in view.items()
+                }
             )
-        return cls(**{k: from_rust(fields[k], table) for k in init})
-    if isinstance(view, dict):
-        return frozendict(
-            {
-                _hashable(from_rust(k, table)): from_rust(v, table)
-                for k, v in view.items()
-            }
+        case list():
+            return tuple(from_rust(v, table) for v in view)
+        case set() | frozenset():
+            return frozenset(from_rust(v, table) for v in view)
+        case InternedVal() | AllDims() | int() | str() | slice() | None:
+            return view
+        case _:
+            assert_never(view)
+
+
+def _rebuild(name: str, fields: dict[str, RustView], table: PayloadTable) -> Any:
+    """Construct the class ``name`` from the fields Rust returned for it.
+
+    Parameters
+    ----------
+    name : str
+        The class name.
+    fields : dict of str to RustView
+        The field values, not yet rebuilt. Rust may include derived fields
+        (``init=False``), which are ignored and recomputed by the constructor.
+    table : PayloadTable
+        The table the plan was crossed with.
+
+    Returns
+    -------
+    Any
+        The constructed record or value.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is unknown, or ``fields`` don't match its constructor fields.
+    """
+    cls = _CLASSES.get(name)
+    if cls is None:
+        raise ValueError(f"Rust returned an unknown class {name!r}")
+    init = {f.name for f in dataclasses.fields(cls) if f.init}
+    derived = {f.name for f in dataclasses.fields(cls) if not f.init}
+    if not init <= fields.keys() <= init | derived:
+        raise ValueError(
+            f"Rust's {name} has fields {sorted(fields)}, expected {sorted(init)}"
         )
-    if isinstance(view, list):
-        return tuple(from_rust(v, table) for v in view)
-    if isinstance(view, set | frozenset):
-        return frozenset(from_rust(v, table) for v in view)
-    return view
+    return cls(**{k: from_rust(fields[k], table) for k in init})
 
 
 def _hashable(key: Any) -> Hashable:
