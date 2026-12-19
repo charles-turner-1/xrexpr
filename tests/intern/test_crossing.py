@@ -121,3 +121,10 @@ def test_from_rust_rejects_an_unknown_class():
     """A class name that isn't a record or value type is an error."""
     with pytest.raises(ValueError, match="unknown class"):
         from_rust(("NotARecord", {}), PayloadTable())
+
+
+@pytest.mark.parametrize("view", [1.5, ["a", object()]])
+def test_from_rust_rejects_a_shape_rust_does_not_return(view):
+    """An unexpected shape raises, at any depth, rather than passing through."""
+    with pytest.raises(AssertionError):
+        from_rust(view, PayloadTable())
