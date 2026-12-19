@@ -185,3 +185,21 @@ def test_a_payload_that_was_not_swapped_out_is_rejected():
         TypeError, match="failed to extract field InternedElementwise.args"
     ):
         roundtrip_lowered_plan([op])
+
+
+class _Lookalike:
+    """Not an ``InternedVal``, but with an integer ``handle`` like one."""
+
+    handle = 7
+
+
+@pytest.mark.parametrize("key", ["time", _Lookalike()], ids=["str", "lookalike"])
+def test_a_name_that_is_not_an_interned_val_is_rejected(key):
+    """Names must be ``InternedVal``s, not un-interned names or things shaped like one.
+
+    The lookalike has an integer ``handle``, so reading the attribute alone would accept it.
+    """
+    op = InternedRename(name="rename", mapping=frozendict({key: InternedVal(1)}))
+    with pytest.raises(TypeError, match="InternedRename.mapping") as err:
+        _roundtrip(op)
+    assert "expected an InternedVal" in str(err.value.__cause__)

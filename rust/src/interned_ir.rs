@@ -48,7 +48,17 @@ impl<'py> IntoPyObject<'py> for InternedVal {
 
 impl<'py> FromPyObject<'_, '_> for InternedVal {
     type Error = PyErr;
+
+    /// Read `InternedVal.handle`. Anything that isn't a Python `InternedVal` is rejected, so
+    /// a name that wasn't interned, or an unrelated object with a `handle`, fails loudly.
     fn extract(obj: pyo3::Borrowed<'_, '_, pyo3::PyAny>) -> PyResult<Self> {
+        let cls = INTERNED_VAL.import(obj.py(), "xrexpr.intern.interner", "InternedVal")?;
+        if !obj.is_instance(cls)? {
+            return Err(PyTypeError::new_err(format!(
+                "expected an InternedVal, got {}",
+                obj.get_type().name()?
+            )));
+        }
         Ok(InternedVal(obj.getattr("handle")?.extract::<i32>()?))
     }
 }
