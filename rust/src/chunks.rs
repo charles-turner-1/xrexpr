@@ -38,6 +38,9 @@ impl FromPyObject<'_, '_> for ChunkSpec {
 /// Converts to `(variant, fields)`, e.g. `("SingleSize", {"size": 10})` or
 /// `("Auto", {})`, which `xrexpr.intern.crossing.from_rust` rebuilds into the Python spec.
 /// The field names are the Python dataclass fields.
+///
+/// We don't build the Python class here because an `OpaqueChunk`'s value is a payload:
+/// Rust only holds a `PayloadRef` to it, so Python has to swap the real value back in.
 impl<'py> IntoPyObject<'py> for ChunkSpec {
     type Target = PyTuple;
     type Output = Bound<'py, PyTuple>;
